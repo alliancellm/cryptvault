@@ -12,7 +12,7 @@ StorageManager::~StorageManager() {
 
 void StorageManager::close() {
     if (db) {
-        sqlite3_close(db);
+        sqlite3_close_v2(db);
         db = nullptr;
     }
     sodium_memzero(master_key_.data(), master_key_.size());
@@ -61,12 +61,14 @@ std::string StorageManager::get_salt_path(const std::string& db_path) {
 }
 
 bool StorageManager::configure_sqlcipher(const std::string& key_hex) {
-    std::string pragma_key = "PRAGMA key = \"x'" + key_hex + "'\";";
-    if (sqlite3_exec(db, pragma_key.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) return false;
     if (sqlite3_exec(db, "PRAGMA cipher_page_size = 4096;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
     if (sqlite3_exec(db, "PRAGMA kdf_iter = 256000;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
     if (sqlite3_exec(db, "PRAGMA cipher_hmac_algorithm = HMAC_SHA512;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
     if (sqlite3_exec(db, "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+
+    std::string pragma_key = "PRAGMA key = \"x'" + key_hex + "'\";";
+    if (sqlite3_exec(db, pragma_key.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+
     return true;
 }
 
@@ -124,11 +126,24 @@ bool StorageManager::open_vault(const std::string& db_path, const SecureString& 
     master_key_ = CryptoEngine::derive_key(master_password, salt);
     std::string key_hex = to_hex(master_key_);
 
-    if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) return false;
-    if (!configure_sqlcipher(key_hex)) { close(); return false; }
+    if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
+        close();
+        return false;
+    }
+    
+    if (!configure_sqlcipher(key_hex)) { 
+        close(); 
+        return false; 
+    }
 
     const char* test_query = "SELECT count(*) FROM sqlite_master;";
-    if (sqlite3_exec(db, test_query, nullptr, nullptr, nullptr) != SQLITE_OK) {
+    char* err_msg = nullptr;
+    int rc = sqlite3_exec(db, test_query, nullptr, nullptr, &err_msg);
+    if (err_msg) {
+        sqlite3_free(err_msg);
+    }
+
+    if (rc != SQLITE_OK) {
         close();
         return false;
     }
@@ -182,15 +197,12 @@ bool StorageManager::get_all_entries(std::vector<VaultRecord>& records) {
         rec.url = sqlite3_column_text(stmt, 2) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2)) : "";
 
         const uint8_t* nonce_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 3));
-        int nonce_len = sqlite3_column_bytes(stmt, 3);
-
         const uint8_t* tag_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 4));
-        int tag_len = sqlite3_column_bytes(stmt, 4);
 
         rec.category = sqlite3_column_text(stmt, 5) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5)) : "General";
         rec.updated_at = sqlite3_column_int64(stmt, 6);
 
-        if (cipher_len > 0 && nonce_len == 12 && tag_len == 16) {
+        if (cipher_len > 0 && nonce_data && tag_data) {
             std::span<const uint8_t> cipher_span(cipher_data, cipher_len);
             std::array<uint8_t, 12> nonce_arr;
             std::array<uint8_t, 16> tag_arr;

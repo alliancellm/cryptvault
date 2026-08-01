@@ -1,5 +1,4 @@
 #include "gui_window.hpp"
-#include "crypto_engine.hpp"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -11,11 +10,96 @@
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("Offline Vault - Prodüksiyon Parola Yöneticisi");
-    resize(900, 650);
+    resize(960, 680);
+    apply_modern_theme();
     setup_ui();
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::apply_modern_theme() {
+    QString qss = R"(
+        QMainWindow {
+            background-color: #0f172a;
+        }
+        QWidget {
+            color: #f8fafc;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            font-size: 13px;
+        }
+        QGroupBox {
+            font-weight: bold;
+            border: 1px solid #1e293b;
+            border-radius: 12px;
+            margin-top: 12px;
+            padding-top: 16px;
+            background-color: #1e293b;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            padding: 2px 8px;
+            color: #38bdf8;
+        }
+        QLineEdit, QTextEdit {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 8px 12px;
+            color: #f8fafc;
+            selection-background-color: #0284c7;
+        }
+        QLineEdit:focus, QTextEdit:focus {
+            border: 1px solid #38bdf8;
+            background-color: #0f172a;
+        }
+        QPushButton {
+            background-color: #0284c7;
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 8px 16px;
+            font-weight: 600;
+        }
+        QPushButton:hover {
+            background-color: #0369a1;
+        }
+        QPushButton:pressed {
+            background-color: #075985;
+        }
+        QTableWidget {
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            gridline-color: #334155;
+            alternate-background-color: #0f172a;
+        }
+        QTableWidget::item {
+            padding: 6px;
+            border-bottom: 1px solid #334155;
+        }
+        QTableWidget::item:selected {
+            background-color: #334155;
+            color: #38bdf8;
+        }
+        QHeaderView::section {
+            background-color: #0f172a;
+            color: #94a3b8;
+            padding: 8px;
+            border: none;
+            border-bottom: 2px solid #334155;
+            font-weight: bold;
+        }
+        QSplitter::handle {
+            background-color: #334155;
+            height: 2px;
+        }
+        QLabel {
+            color: #cbd5e1;
+        }
+    )";
+    this->setStyleSheet(qss);
+}
 
 void MainWindow::setup_ui() {
     stacked_widget_ = new QStackedWidget(this);
@@ -24,13 +108,50 @@ void MainWindow::setup_ui() {
     setCentralWidget(stacked_widget_);
 }
 
+void MainWindow::switch_page_animated(int index) {
+    if (!stacked_widget_ || index < 0 || index >= stacked_widget_->count()) return;
+    if (stacked_widget_->currentIndex() == index) return;
+
+    QWidget* next = stacked_widget_->widget(index);
+
+    auto* opacity_effect = new QGraphicsOpacityEffect(next);
+    next->setGraphicsEffect(opacity_effect);
+
+    auto* anim = new QPropertyAnimation(opacity_effect, "opacity");
+    anim->setDuration(250);
+    anim->setStartValue(0.0);
+    anim->setEndValue(1.0);
+    anim->setEasingCurve(QEasingCurve::InOutQuad);
+
+    stacked_widget_->setCurrentIndex(index);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void MainWindow::shake_widget(QWidget* widget) {
+    if (!widget) return;
+    QPoint orig_pos = widget->pos();
+    auto* anim = new QPropertyAnimation(widget, "pos", widget);
+    anim->setDuration(300);
+    anim->setEasingCurve(QEasingCurve::InOutQuad);
+    anim->setKeyValueAt(0.0, orig_pos);
+    anim->setKeyValueAt(0.2, orig_pos + QPoint(-8, 0));
+    anim->setKeyValueAt(0.4, orig_pos + QPoint(8, 0));
+    anim->setKeyValueAt(0.6, orig_pos + QPoint(-5, 0));
+    anim->setKeyValueAt(0.8, orig_pos + QPoint(5, 0));
+    anim->setKeyValueAt(1.0, orig_pos);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 QWidget* MainWindow::create_login_widget() {
     QWidget* widget = new QWidget(this);
     QVBoxLayout* layout = new QVBoxLayout(widget);
     layout->setAlignment(Qt::AlignCenter);
 
     QGroupBox* group = new QGroupBox("Güvenli Kasa Girişi", widget);
+    group->setFixedSize(380, 220);
     QVBoxLayout* group_layout = new QVBoxLayout(group);
+    group_layout->setSpacing(12);
+    group_layout->setContentsMargins(20, 24, 20, 20);
 
     master_pass_input_ = new QLineEdit(group);
     master_pass_input_->setEchoMode(QLineEdit::Password);
@@ -38,6 +159,7 @@ QWidget* MainWindow::create_login_widget() {
 
     QPushButton* login_btn = new QPushButton("Kasayı Aç / Oluştur", group);
     login_status_label_ = new QLabel("", group);
+    login_status_label_->setAlignment(Qt::AlignCenter);
 
     group_layout->addWidget(master_pass_input_);
     group_layout->addWidget(login_btn);
@@ -46,18 +168,21 @@ QWidget* MainWindow::create_login_widget() {
     layout->addWidget(group);
 
     connect(login_btn, &QPushButton::clicked, this, &MainWindow::handle_login);
+    connect(master_pass_input_, &QLineEdit::returnPressed, this, &MainWindow::handle_login);
+
     return widget;
 }
 
 QWidget* MainWindow::create_vault_widget() {
     QWidget* widget = new QWidget(this);
     QVBoxLayout* main_layout = new QVBoxLayout(widget);
+    main_layout->setContentsMargins(16, 16, 16, 16);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, widget);
 
-    // Üst Panel: Kayıt Listesi & Arama
     QWidget* top_widget = new QWidget(splitter);
     QVBoxLayout* top_layout = new QVBoxLayout(top_widget);
+    top_layout->setContentsMargins(0, 0, 0, 0);
 
     QHBoxLayout* search_layout = new QHBoxLayout();
     search_input_ = new QLineEdit(top_widget);
@@ -71,18 +196,21 @@ QWidget* MainWindow::create_vault_widget() {
     records_table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     records_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     records_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    records_table_->setAlternatingRowColors(true);
     top_layout->addWidget(records_table_);
 
-    // Alt Panel: Yeni Kayıt Ekleme ve Parola Üretici
     QWidget* bottom_widget = new QWidget(splitter);
     QVBoxLayout* bottom_layout = new QVBoxLayout(bottom_widget);
+    bottom_layout->setContentsMargins(0, 0, 0, 0);
 
     QGroupBox* form_group = new QGroupBox("Yeni Kayıt Ekle", bottom_widget);
     QFormLayout* form_layout = new QFormLayout(form_group);
+    form_layout->setContentsMargins(16, 20, 16, 16);
+    form_layout->setSpacing(10);
 
     title_input_ = new QLineEdit(form_group);
     user_input_ = new QLineEdit(form_group);
-    
+
     QHBoxLayout* pass_layout = new QHBoxLayout();
     pass_input_ = new QLineEdit(form_group);
     QPushButton* gen_btn = new QPushButton("Rastgele Üret (24)", form_group);
@@ -109,7 +237,7 @@ QWidget* MainWindow::create_vault_widget() {
 
     splitter->addWidget(top_widget);
     splitter->addWidget(bottom_widget);
-    splitter->setSizes({350, 300});
+    splitter->setSizes({360, 260});
 
     main_layout->addWidget(splitter);
 
@@ -124,6 +252,7 @@ void MainWindow::handle_login() {
     std::string pass_str = master_pass_input_->text().toStdString();
     if (pass_str.empty()) {
         login_status_label_->setText("Parola alanı boş olamaz.");
+        shake_widget(master_pass_input_);
         return;
     }
 
@@ -140,10 +269,11 @@ void MainWindow::handle_login() {
     }
 
     if (success) {
-        stacked_widget_->setCurrentIndex(1);
+        switch_page_animated(1);
         refresh_vault_table();
     } else {
         login_status_label_->setText("Giriş Başarısız: Yanlış parola veya bozuk veritabanı.");
+        shake_widget(master_pass_input_);
     }
 }
 
@@ -187,11 +317,14 @@ void MainWindow::handle_search(const QString& filter_text) {
 
         QWidget* action_widget = new QWidget();
         QHBoxLayout* layout = new QHBoxLayout(action_widget);
-        layout->setContentsMargins(2, 2, 2, 2);
+        layout->setContentsMargins(4, 2, 4, 2);
+        layout->setSpacing(4);
 
         QPushButton* btn_user = new QPushButton("👤 Kullanıcı", action_widget);
         QPushButton* btn_pass = new QPushButton("🔑 Parola", action_widget);
         QPushButton* btn_del = new QPushButton("🗑️ Sil", action_widget);
+
+        btn_del->setStyleSheet("QPushButton { background-color: #991b1b; } QPushButton:hover { background-color: #7f1d1d; }");
 
         layout->addWidget(btn_user);
         layout->addWidget(btn_pass);
@@ -241,6 +374,7 @@ void MainWindow::handle_add_entry() {
 
     if (t.empty()) {
         vault_status_label_->setText("Başlık alanı boş bırakılamaz.");
+        shake_widget(title_input_);
         return;
     }
 
@@ -261,5 +395,8 @@ void MainWindow::handle_add_entry() {
         refresh_vault_table();
     } else {
         vault_status_label_->setText("Kayıt ekleme hatası.");
+        shake_widget(title_input_);
     }
 }
+
+#include "gui_window.moc"
