@@ -26,6 +26,10 @@ private:
     sqlite3* db = nullptr;
     std::array<uint8_t, 32> master_key_{};
 
+    bool configure_sqlcipher(const std::string& key_hex);
+    bool create_tables();
+    std::string get_salt_path(const std::string& db_path);
+
 public:
     ~StorageManager();
 
@@ -42,14 +46,7 @@ public:
     bool add_entry(const VaultRecord& record);
     bool get_all_entries(std::vector<VaultRecord>& records);
     bool delete_entry(const std::string& uuid);
-    bool update_entry(const VaultRecord& record);
     void close();
-    void set_master_key(std::span<const uint8_t, 32> key);
-
-private:
-    bool configure_sqlcipher(const std::string& key_hex);
-    bool create_tables();
-    static void unpack_payload(const SecureVector& payload, SecureString& title, SecureString& username, SecureString& password, SecureString& notes);
 };
 
 #endif

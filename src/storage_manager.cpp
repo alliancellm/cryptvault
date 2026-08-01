@@ -112,32 +112,17 @@ bool StorageManager::create_new_vault(const std::string& db_path, const SecureSt
 bool StorageManager::open_vault(const std::string& db_path, const SecureString& master_password) {
     close();
 
-    sqlite3* temp_db = nullptr;
-    if (sqlite3_open_v2(db_path.c_str(), &temp_db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) return false;
+    std::string salt_file = get_salt_path(db_path);
+    std::ifstream sf(salt_file, std::ios::binary);
+    if (!sf.is_open()) return false;
 
-    sqlite3_stmt* stmt = nullptr;
-    const char* fetch_salt_sql = "SELECT kdf_salt FROM vault_metadata WHERE id = 1;";
-    
     std::array<uint8_t, 16> salt;
-    bool salt_found = false;
+    sf.read(reinterpret_cast<char*>(salt.data()), salt.size());
+    if (sf.gcount() != 16) return false;
+    sf.close();
 
-    if (sqlite3_prepare_v2(temp_db, fetch_salt_sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            const void* blob = sqlite3_column_blob(stmt, 0);
-            int bytes = sqlite3_column_bytes(stmt, 0);
-            if (bytes == 16) {
-                std::memcpy(salt.data(), blob, 16);
-                salt_found = true;
-            }
-        }
-        sqlite3_finalize(stmt);
-    }
-    sqlite3_close(temp_db);
-
-    if (!salt_found) return false;
-
-    auto master_key = CryptoEngine::derive_key(master_password, salt);
-    std::string key_hex = to_hex(master_key);
+    master_key_ = CryptoEngine::derive_key(master_password, salt);
+    std::string key_hex = to_hex(master_key_);
 
     if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) return false;
     if (!configure_sqlcipher(key_hex)) { close(); return false; }
@@ -148,40 +133,14 @@ bool StorageManager::open_vault(const std::string& db_path, const SecureString& 
         return false;
     }
 
-    set_master_key(master_key);
     return true;
-}
-
-void StorageManager::set_master_key(std::span<const uint8_t, 32> key) {
-    std::memcpy(master_key_.data(), key.data(), 32);
-}
-
-void StorageManager::unpack_payload(const SecureVector& payload, SecureString& title, SecureString& username, SecureString& password, SecureString& notes) {
-    std::string data(payload.begin(), payload.end());
-    size_t pos1 = data.find('\n');
-    size_t pos2 = data.find('\n', pos1 + 1);
-    size_t pos3 = data.find('\n', pos2 + 1);
-    
-    if (pos1 != std::string::npos && pos2 != std::string::npos && pos3 != std::string::npos) {
-        title = SecureString(data.begin(), data.begin() + pos1);
-        username = SecureString(data.begin() + pos1 + 1, data.begin() + pos2);
-        password = SecureString(data.begin() + pos2 + 1, data.begin() + pos3);
-        notes = SecureString(data.begin() + pos3 + 1, data.end());
-    }
 }
 
 bool StorageManager::add_entry(const VaultRecord& record) {
     if (!db) return false;
 
-    SecureVector title_vec(record.title.begin(), record.title.end());
-    SecureVector username_vec(record.username.begin(), record.username.end());
-    SecureVector password_vec(record.password.begin(), record.password.end());
-    SecureVector notes_vec(record.notes.begin(), record.notes.end());
-
-    CryptoResult title_crypto = CryptoEngine::encrypt(title_vec, master_key_);
-    CryptoResult username_crypto = CryptoEngine::encrypt(username_vec, master_key_);
-    CryptoResult password_crypto = CryptoEngine::encrypt(password_vec, master_key_);
-    CryptoResult notes_crypto = CryptoEngine::encrypt(notes_vec, master_key_);
+    SecureVector raw_payload = pack_payload(record.title, record.username, record.password, record.notes);
+    CryptoResult crypto_data = CryptoEngine::encrypt(raw_payload, master_key_);
 
     const char* insert_sql = 
         "INSERT INTO vault_entries (uuid, title, username, password, url, notes, nonce, auth_tag, category, updated_at) "
@@ -191,13 +150,13 @@ bool StorageManager::add_entry(const VaultRecord& record) {
     if (sqlite3_prepare_v2(db, insert_sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
 
     sqlite3_bind_text(stmt, 1, record.uuid.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 2, title_crypto.ciphertext.data(), title_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 3, username_crypto.ciphertext.data(), username_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 4, password_crypto.ciphertext.data(), password_crypto.ciphertext.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_blob(stmt, 2, crypto_data.ciphertext.data(), crypto_data.ciphertext.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_blob(stmt, 3, "", 0, SQLITE_STATIC);
+    sqlite3_bind_blob(stmt, 4, "", 0, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 5, record.url.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 6, notes_crypto.ciphertext.data(), notes_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 7, title_crypto.nonce.data(), title_crypto.nonce.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 8, title_crypto.tag.data(), title_crypto.tag.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_blob(stmt, 6, "", 0, SQLITE_STATIC);
+    sqlite3_bind_blob(stmt, 7, crypto_data.nonce.data(), crypto_data.nonce.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_blob(stmt, 8, crypto_data.tag.data(), crypto_data.tag.size(), SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 9, record.category.c_str(), -1, SQLITE_TRANSIENT);
 
     bool status = (sqlite3_step(stmt) == SQLITE_DONE);
@@ -209,7 +168,7 @@ bool StorageManager::get_all_entries(std::vector<VaultRecord>& records) {
     records.clear();
     if (!db) return false;
 
-    const char* select_sql = "SELECT uuid, title, username, password, url, notes, nonce, auth_tag, category, updated_at FROM vault_entries ORDER BY updated_at DESC;";
+    const char* select_sql = "SELECT uuid, title, url, nonce, auth_tag, category, updated_at FROM vault_entries ORDER BY updated_at DESC;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db, select_sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
 
@@ -217,53 +176,31 @@ bool StorageManager::get_all_entries(std::vector<VaultRecord>& records) {
         VaultRecord rec;
         rec.uuid = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
 
-        const uint8_t* title_cipher = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 1));
-        int title_len = sqlite3_column_bytes(stmt, 1);
+        const uint8_t* cipher_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 1));
+        int cipher_len = sqlite3_column_bytes(stmt, 1);
 
-        const uint8_t* username_cipher = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 2));
-        int username_len = sqlite3_column_bytes(stmt, 2);
+        rec.url = sqlite3_column_text(stmt, 2) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2)) : "";
 
-        const uint8_t* password_cipher = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 3));
-        int password_len = sqlite3_column_bytes(stmt, 3);
+        const uint8_t* nonce_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 3));
+        int nonce_len = sqlite3_column_bytes(stmt, 3);
 
-        rec.url = sqlite3_column_text(stmt, 4) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4)) : "";
+        const uint8_t* tag_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 4));
+        int tag_len = sqlite3_column_bytes(stmt, 4);
 
-        const uint8_t* notes_cipher = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 5));
-        int notes_len = sqlite3_column_bytes(stmt, 5);
+        rec.category = sqlite3_column_text(stmt, 5) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5)) : "General";
+        rec.updated_at = sqlite3_column_int64(stmt, 6);
 
-        const uint8_t* nonce_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 6));
-        int nonce_len = sqlite3_column_bytes(stmt, 6);
+        if (cipher_len > 0 && nonce_len == 12 && tag_len == 16) {
+            std::span<const uint8_t> cipher_span(cipher_data, cipher_len);
+            std::array<uint8_t, 12> nonce_arr;
+            std::array<uint8_t, 16> tag_arr;
+            std::memcpy(nonce_arr.data(), nonce_data, 12);
+            std::memcpy(tag_arr.data(), tag_data, 16);
 
-        const uint8_t* tag_data = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 7));
-        int tag_len = sqlite3_column_bytes(stmt, 7);
-
-        rec.category = sqlite3_column_text(stmt, 8) ? reinterpret_cast<const char*>(sqlite3_column_text(stmt, 8)) : "General";
-        rec.updated_at = sqlite3_column_int64(stmt, 9);
-
-        std::array<uint8_t, 12> nonce_arr;
-        std::array<uint8_t, 16> tag_arr;
-        std::memcpy(nonce_arr.data(), nonce_data, 12);
-        std::memcpy(tag_arr.data(), tag_data, 16);
-
-        if (title_len > 0) {
-            std::span<const uint8_t> title_span(title_cipher, title_len);
-            SecureVector decrypted = CryptoEngine::decrypt(title_span, master_key_, nonce_arr, tag_arr);
-            rec.title = SecureString(decrypted.begin(), decrypted.end());
-        }
-        if (username_len > 0) {
-            std::span<const uint8_t> username_span(username_cipher, username_len);
-            SecureVector decrypted = CryptoEngine::decrypt(username_span, master_key_, nonce_arr, tag_arr);
-            rec.username = SecureString(decrypted.begin(), decrypted.end());
-        }
-        if (password_len > 0) {
-            std::span<const uint8_t> password_span(password_cipher, password_len);
-            SecureVector decrypted = CryptoEngine::decrypt(password_span, master_key_, nonce_arr, tag_arr);
-            rec.password = SecureString(decrypted.begin(), decrypted.end());
-        }
-        if (notes_len > 0) {
-            std::span<const uint8_t> notes_span(notes_cipher, notes_len);
-            SecureVector decrypted = CryptoEngine::decrypt(notes_span, master_key_, nonce_arr, tag_arr);
-            rec.notes = SecureString(decrypted.begin(), decrypted.end());
+            SecureVector decrypted = CryptoEngine::decrypt(cipher_span, master_key_, nonce_arr, tag_arr);
+            if (!decrypted.empty()) {
+                unpack_payload(decrypted, rec.title, rec.username, rec.password, rec.notes);
+            }
         }
         records.push_back(rec);
     }
@@ -277,40 +214,6 @@ bool StorageManager::delete_entry(const std::string& uuid) {
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db, del_sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, uuid.c_str(), -1, SQLITE_TRANSIENT);
-    bool status = (sqlite3_step(stmt) == SQLITE_DONE);
-    sqlite3_finalize(stmt);
-    return status;
-}
-
-bool StorageManager::update_entry(const VaultRecord& record) {
-    if (!db) return false;
-    
-    SecureVector title_vec(record.title.begin(), record.title.end());
-    SecureVector username_vec(record.username.begin(), record.username.end());
-    SecureVector password_vec(record.password.begin(), record.password.end());
-    SecureVector notes_vec(record.notes.begin(), record.notes.end());
-    
-    CryptoResult title_crypto = CryptoEngine::encrypt(title_vec, master_key_);
-    CryptoResult username_crypto = CryptoEngine::encrypt(username_vec, master_key_);
-    CryptoResult password_crypto = CryptoEngine::encrypt(password_vec, master_key_);
-    CryptoResult notes_crypto = CryptoEngine::encrypt(notes_vec, master_key_);
-    
-    const char* update_sql = 
-        "UPDATE vault_entries SET title=?, username=?, password=?, url=?, notes=?, nonce=?, auth_tag=?, category=?, updated_at=strftime('%s', 'now') WHERE uuid=?;";
-    
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, update_sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
-    
-    sqlite3_bind_blob(stmt, 1, title_crypto.ciphertext.data(), title_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 2, username_crypto.ciphertext.data(), username_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 3, password_crypto.ciphertext.data(), password_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, record.url.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 5, notes_crypto.ciphertext.data(), notes_crypto.ciphertext.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 6, title_crypto.nonce.data(), title_crypto.nonce.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(stmt, 7, title_crypto.tag.data(), title_crypto.tag.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 8, record.category.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 9, record.uuid.c_str(), -1, SQLITE_TRANSIENT);
-    
     bool status = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
     return status;
