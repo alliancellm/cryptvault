@@ -60,7 +60,7 @@ public:
     // (3 passes, 256 MiB). Changing it breaks existing vaults.
     static constexpr KdfParams kDefaultKdf{3ULL, 256ULL * 1024 * 1024};
     static constexpr int kFormatVersion = 1;
-    static constexpr std::size_t kMaxFieldBytes = 1024 * 1024;
+    static constexpr std::size_t kMaxFieldBytes = 1024ULL * 1024ULL;
 
     explicit StorageManager(KdfParams kdf = kDefaultKdf);
     ~StorageManager();

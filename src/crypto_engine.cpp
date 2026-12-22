@@ -60,6 +60,9 @@ SecretKey CryptoEngine::derive_master_key(const SecureString& password,
 
 SecretKey CryptoEngine::derive_subkey(const SecretKey& master, uint64_t subkey_id,
                                       std::string_view context) {
+    if (!master.valid()) {
+        throw std::invalid_argument("Master key is not initialized");
+    }
     if (context.size() != crypto_kdf_CONTEXTBYTES) {
         throw std::invalid_argument("KDF context must be exactly 8 characters");
     }
@@ -75,6 +78,7 @@ SecretKey CryptoEngine::derive_subkey(const SecretKey& master, uint64_t subkey_i
 
 SealedData CryptoEngine::seal(std::span<const uint8_t> plaintext, const SecretKey& key,
                               std::span<const uint8_t> aad) {
+    if (!key.valid()) throw std::invalid_argument("Encryption key is not initialized");
     SealedData out;
     random_bytes(out.nonce);
     out.ciphertext.resize(plaintext.size() + crypto_aead_xchacha20poly1305_ietf_ABYTES);
@@ -94,6 +98,7 @@ std::optional<SecureVector> CryptoEngine::open(std::span<const uint8_t> cipherte
                                                std::span<const uint8_t> nonce,
                                                const SecretKey& key,
                                                std::span<const uint8_t> aad) {
+    if (!key.valid()) return std::nullopt;
     if (nonce.size() != SealedData::kNonceSize) return std::nullopt;
     if (ciphertext.size() < crypto_aead_xchacha20poly1305_ietf_ABYTES) return std::nullopt;
 
@@ -141,14 +146,15 @@ SecureString CryptoEngine::generate_password(std::size_t length, bool use_symbol
 std::string CryptoEngine::generate_uuid() {
     std::array<uint8_t, 16> b{};
     random_bytes(b);
-    b[6] = static_cast<uint8_t>((b[6] & 0x0F) | 0x40);  // version 4
-    b[8] = static_cast<uint8_t>((b[8] & 0x3F) | 0x80);  // RFC 4122 variant
+    b[6] = static_cast<uint8_t>((static_cast<unsigned int>(b[6]) & 0x0Fu) | 0x40u);  // version 4
+    b[8] = static_cast<uint8_t>((static_cast<unsigned int>(b[8]) & 0x3Fu) | 0x80u);  // RFC 4122 variant
 
     char out[37];
-    std::snprintf(out, sizeof(out),
-                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                  b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11],
-                  b[12], b[13], b[14], b[15]);
+    static_cast<void>(std::snprintf(
+        out, sizeof(out),
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11],
+        b[12], b[13], b[14], b[15]));
     return std::string(out, 36);
 }
 
@@ -160,9 +166,9 @@ double CryptoEngine::estimate_entropy_bits(std::string_view password) {
     std::size_t chars = 0;
     for (unsigned char c : password) {
         distinct.insert(c);
-        if (c >= 0x80) {
+        if (c >= 0x80u) {
             non_ascii = true;
-            if ((c & 0xC0) == 0x80) continue;  // UTF-8 continuation byte
+            if ((static_cast<unsigned int>(c) & 0xC0u) == 0x80u) continue;  // UTF-8 continuation byte
         } else if (c >= 'a' && c <= 'z') {
             lower = true;
         } else if (c >= 'A' && c <= 'Z') {

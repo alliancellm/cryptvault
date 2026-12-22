@@ -55,9 +55,9 @@ QFrame* make_separator(QWidget* parent) {
 
 EntryTableModel::EntryTableModel(QObject* parent) : QAbstractTableModel(parent) {}
 
-void EntryTableModel::set_records(std::vector<VaultRecord> records) {
+void EntryTableModel::set_rows(std::vector<Row> rows) {
     beginResetModel();
-    rows_ = std::move(records);
+    rows_ = std::move(rows);
     endResetModel();
 }
 
@@ -79,12 +79,12 @@ QVariant EntryTableModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(rows_.size())) {
         return {};
     }
-    const VaultRecord& r = rows_[static_cast<std::size_t>(index.row())];
+    const Row& r = rows_[static_cast<std::size_t>(index.row())];
     if (role == Qt::DisplayRole) {
         switch (index.column()) {
-            case 0: return ui::to_qstring(r.title);
-            case 1: return ui::to_qstring(r.username);
-            case 2: return ui::to_qstring(r.category);
+            case 0: return r.title;
+            case 1: return r.username;
+            case 2: return r.category;
             default: return {};
         }
     }
@@ -101,9 +101,9 @@ QVariant EntryTableModel::headerData(int section, Qt::Orientation orientation, i
     }
 }
 
-const VaultRecord* EntryTableModel::record_at(int row) const {
-    if (row < 0 || row >= static_cast<int>(rows_.size())) return nullptr;
-    return &rows_[static_cast<std::size_t>(row)];
+std::string EntryTableModel::uuid_at(int row) const {
+    if (row < 0 || row >= static_cast<int>(rows_.size())) return {};
+    return rows_[static_cast<std::size_t>(row)].uuid;
 }
 
 int EntryTableModel::row_for_uuid(const std::string& uuid) const {
@@ -176,6 +176,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), clipboard_(this) 
     connect(sc_lock, &QShortcut::activated, this, [this]() {
         if (storage_.is_open()) lock_vault(tr("Vault locked."));
     });
+    auto* sc_copy_pass = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")), this);
+    connect(sc_copy_pass, &QShortcut::activated, this, [this]() {
+        if (storage_.is_open()) handle_copy_password();
+    });
+    auto* sc_copy_user = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+U")), this);
+    connect(sc_copy_user, &QShortcut::activated, this, [this]() {
+        if (storage_.is_open()) handle_copy_username();
+    });
 
     set_vault_path(default_vault_path());
 }
@@ -202,11 +210,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    closing_ = true;
+    auth_watcher_.disconnect(this);
     if (auth_watcher_.isRunning()) {
         auth_watcher_.waitForFinished();
     }
     clipboard_.clear_now();
     all_records_.clear();
+    table_model_->clear();
     storage_.close();
     QMainWindow::closeEvent(event);
 }
@@ -558,7 +569,7 @@ QWidget* MainWindow::build_vault_page() {
             [this](const QModelIndex& cur, const QModelIndex&) {
                 detail_password_visible_ = false;
                 detail_reveal_btn_->setChecked(false);
-                show_entry_details(cur.isValid() ? table_model_->record_at(cur.row()) : nullptr);
+                show_entry_details(cur.isValid() ? find_record(table_model_->uuid_at(cur.row())) : nullptr);
             });
     connect(table_view_, &QTableView::doubleClicked, this, [this]() { handle_edit_selected(); });
     connect(detail_reveal_btn_, &QPushButton::toggled, this, [this](bool on) {
@@ -625,7 +636,7 @@ void MainWindow::choose_new_vault() {
 void MainWindow::start_auth() {
     if (auth_watcher_.isRunning()) return;
 
-    const QString pw_text = master_pass_edit_->text();
+    QString pw_text = master_pass_edit_->text();
     if (pw_text.isEmpty()) {
         ui::set_style_property(auth_status_label_, "role", QStringLiteral("error"));
         auth_status_label_->setText(tr("Master password cannot be empty."));
@@ -635,13 +646,18 @@ void MainWindow::start_auth() {
     }
     if (create_mode_) {
         if (pw_text.size() < 8) {
+            pw_text.fill(QChar(0));
             ui::set_style_property(auth_status_label_, "role", QStringLiteral("error"));
             auth_status_label_->setText(tr("Use at least 8 characters for the master password."));
             auth_status_label_->show();
             master_pass_edit_->setFocus();
             return;
         }
-        if (pw_text != confirm_pass_edit_->text()) {
+        QString confirm_text = confirm_pass_edit_->text();
+        const bool match = (pw_text == confirm_text);
+        confirm_text.fill(QChar(0));
+        if (!match) {
+            pw_text.fill(QChar(0));
             ui::set_style_property(auth_status_label_, "role", QStringLiteral("error"));
             auth_status_label_->setText(tr("Passwords do not match."));
             auth_status_label_->show();
@@ -651,6 +667,7 @@ void MainWindow::start_auth() {
     }
 
     SecureString password = ui::to_secure(pw_text);
+    pw_text.fill(QChar(0));
     master_pass_edit_->clear();
     confirm_pass_edit_->clear();
 
@@ -678,6 +695,7 @@ void MainWindow::start_auth() {
 }
 
 void MainWindow::finish_auth() {
+    if (closing_) return;
     const AuthOutcome out = auth_watcher_.result();
 
     master_pass_edit_->setEnabled(true);
@@ -707,13 +725,25 @@ void MainWindow::lock_vault(const QString& reason) {
     clipboard_.clear_now();
     all_records_.clear();
     table_model_->clear();
+    detail_password_visible_ = false;
+    detail_reveal_btn_->blockSignals(true);
+    detail_reveal_btn_->setChecked(false);
+    detail_reveal_btn_->setText(tr("Show"));
+    detail_reveal_btn_->blockSignals(false);
     detail_title_->clear();
+    detail_category_->clear();
     detail_user_->clear();
     detail_pass_->clear();
     detail_url_->clear();
     detail_notes_->clear();
+    detail_meta_->clear();
     detail_stack_->setCurrentIndex(0);
     search_edit_->clear();
+    category_filter_->blockSignals(true);
+    category_filter_->clear();
+    category_filter_->addItem(tr("All Categories"));
+    category_filter_->setCurrentIndex(0);
+    category_filter_->blockSignals(false);
     storage_.close();
 
     pages_->setCurrentIndex(0);
@@ -766,21 +796,25 @@ void MainWindow::apply_filters(const std::string& select_uuid) {
     const bool filter_cat = (category_filter_->currentIndex() > 0);
     const QString wanted_cat = category_filter_->currentText();
 
-    std::vector<VaultRecord> filtered;
+    std::vector<EntryTableModel::Row> filtered;
     filtered.reserve(all_records_.size());
     for (const auto& r : all_records_) {
-        if (filter_cat && ui::to_qstring(r.category) != wanted_cat) continue;
+        const QString title = ui::to_qstring(r.title);
+        const QString username = ui::to_qstring(r.username);
+        const QString url = ui::to_qstring(r.url);
+        const QString category = ui::to_qstring(r.category);
+        if (filter_cat && category != wanted_cat) continue;
         if (!query.isEmpty()) {
-            const bool match = ui::to_qstring(r.title).contains(query, Qt::CaseInsensitive) ||
-                               ui::to_qstring(r.username).contains(query, Qt::CaseInsensitive) ||
-                               ui::to_qstring(r.url).contains(query, Qt::CaseInsensitive) ||
-                               ui::to_qstring(r.category).contains(query, Qt::CaseInsensitive);
+            const bool match = title.contains(query, Qt::CaseInsensitive) ||
+                               username.contains(query, Qt::CaseInsensitive) ||
+                               url.contains(query, Qt::CaseInsensitive) ||
+                               category.contains(query, Qt::CaseInsensitive);
             if (!match) continue;
         }
-        filtered.push_back(r);
+        filtered.push_back(EntryTableModel::Row{r.uuid, title, username, category});
     }
 
-    table_model_->set_records(std::move(filtered));
+    table_model_->set_rows(std::move(filtered));
 
     if (table_model_->rowCount() == 0) {
         list_empty_label_->setText(
@@ -796,13 +830,20 @@ void MainWindow::apply_filters(const std::string& select_uuid) {
     int row = select_uuid.empty() ? 0 : table_model_->row_for_uuid(select_uuid);
     if (row < 0) row = 0;
     table_view_->selectRow(row);
-    show_entry_details(table_model_->record_at(row));
+    show_entry_details(find_record(table_model_->uuid_at(row)));
+}
+
+const VaultRecord* MainWindow::find_record(const std::string& uuid) const {
+    for (const auto& r : all_records_) {
+        if (r.uuid == uuid) return &r;
+    }
+    return nullptr;
 }
 
 const VaultRecord* MainWindow::selected_record() const {
     if (!table_view_->selectionModel()) return nullptr;
     const QModelIndex cur = table_view_->currentIndex();
-    return cur.isValid() ? table_model_->record_at(cur.row()) : nullptr;
+    return cur.isValid() ? find_record(table_model_->uuid_at(cur.row())) : nullptr;
 }
 
 void MainWindow::show_entry_details(const VaultRecord* rec) {

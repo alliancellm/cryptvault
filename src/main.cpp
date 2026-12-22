@@ -9,16 +9,19 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #endif
 
 #include <cstdio>
 
 namespace {
 
-// Best-effort process hardening on Linux: disable core dumps and block
-// non-privileged ptrace attachment so secrets in memory are harder to read.
+// Best-effort process hardening on Linux: restrict file creation permissions
+// (0600 files / 0700 dirs, including SQLCipher journals), disable core dumps,
+// and block non-privileged ptrace attachment.
 void harden_process() {
 #ifdef __linux__
+    ::umask(0077);
     ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     struct rlimit rl {};
     rl.rlim_cur = 0;
@@ -46,7 +49,7 @@ int main(int argc, char* argv[]) {
 #endif
 
     if (!CryptoEngine::initialize()) {
-        std::fprintf(stderr, "Failed to initialize libsodium.\n");
+        static_cast<void>(std::fprintf(stderr, "Failed to initialize libsodium.\n"));
         QMessageBox::critical(nullptr, QObject::tr("Initialization Error"),
                               QObject::tr("Failed to initialize libsodium. CryptVault cannot start safely."));
         return 1;

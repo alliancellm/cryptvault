@@ -100,6 +100,15 @@ static void test_secure_string() {
     c.clear();
     CHECK(c.empty());
     CHECK(c.c_str()[0] == '\0');
+    // Self-assignment and null/empty assign must remain safe.
+    SecureString self = S("self-test");
+    self.assign(self.data(), self.size());
+    CHECK(self.view() == "self-test");
+    self.assign(self.data() + 5, 4);
+    CHECK(self.view() == "test");
+    self.assign(nullptr, 0);
+    CHECK(self.empty());
+
     SecureString empty;
     CHECK(empty.size() == 0 && empty.data() != nullptr);
 }
@@ -144,6 +153,26 @@ static void test_aead_roundtrip_and_tamper() {
     // Nonces are random
     SealedData sealed2 = CryptoEngine::seal(pt, key, aad);
     CHECK(sealed.nonce != sealed2.nonce);
+
+    // Moved-from SecretKey is rejected cleanly instead of dereferencing null.
+    SecretKey moved_out;
+    SecretKey receiver = std::move(moved_out);
+    CHECK(!moved_out.valid() && receiver.valid());
+    bool threw_seal = false;
+    try {
+        (void)CryptoEngine::seal(pt, moved_out, aad);
+    } catch (const std::invalid_argument&) {
+        threw_seal = true;
+    }
+    CHECK(threw_seal);
+    CHECK(!CryptoEngine::open(sealed.ciphertext, sealed.nonce, moved_out, aad).has_value());
+    bool threw_subkey = false;
+    try {
+        (void)CryptoEngine::derive_subkey(moved_out, 1, "CVdbkey1");
+    } catch (const std::invalid_argument&) {
+        threw_subkey = true;
+    }
+    CHECK(threw_subkey);
 
     // Empty plaintext is fine
     SealedData empty = CryptoEngine::seal(std::span<const uint8_t>(), key, aad);

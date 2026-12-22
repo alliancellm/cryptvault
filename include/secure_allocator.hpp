@@ -84,6 +84,20 @@ public:
     ~SecureString() = default;  // vector storage is wiped by SecureAllocator
 
     void assign(const char* data, std::size_t len) {
+        if (len == 0 || data == nullptr) {
+            clear();
+            return;
+        }
+        if (!buf_.empty() && data >= buf_.data() && data < buf_.data() + buf_.size()) {
+            // Self-assignment or overlapping slice: copy via temporary buffer.
+            std::vector<char, SecureAllocator<char>> tmp;
+            tmp.reserve(len + 1);
+            tmp.insert(tmp.end(), data, data + len);
+            tmp.push_back('\0');
+            clear();
+            buf_ = std::move(tmp);
+            return;
+        }
         clear();
         buf_.reserve(len + 1);
         buf_.insert(buf_.end(), data, data + len);

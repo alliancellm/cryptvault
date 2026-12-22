@@ -27,9 +27,18 @@ class EntryTableModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
+    // Holds display-only metadata so decrypted passwords and notes are never
+    // duplicated outside MainWindow::all_records_.
+    struct Row {
+        std::string uuid;
+        QString title;
+        QString username;
+        QString category;
+    };
+
     explicit EntryTableModel(QObject* parent = nullptr);
 
-    void set_records(std::vector<VaultRecord> records);
+    void set_rows(std::vector<Row> rows);
     void clear();
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
@@ -37,11 +46,11 @@ public:
     [[nodiscard]] QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     [[nodiscard]] QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 
-    [[nodiscard]] const VaultRecord* record_at(int row) const;
+    [[nodiscard]] std::string uuid_at(int row) const;
     [[nodiscard]] int row_for_uuid(const std::string& uuid) const;
 
 private:
-    std::vector<VaultRecord> rows_;
+    std::vector<Row> rows_;
 };
 
 class MainWindow : public QMainWindow {
@@ -84,6 +93,7 @@ private:
     void handle_copy_password();
     void handle_copy_url();
 
+    const VaultRecord* find_record(const std::string& uuid) const;
     const VaultRecord* selected_record() const;
     void reset_inactivity_timer();
     static QString default_vault_path();
@@ -94,6 +104,7 @@ private:
     QString vault_path_;
     bool create_mode_ = false;
     bool detail_password_visible_ = false;
+    bool closing_ = false;
 
     QFutureWatcher<AuthOutcome> auth_watcher_;
     QTimer inactivity_timer_;

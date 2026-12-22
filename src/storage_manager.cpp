@@ -148,6 +148,8 @@ VaultStatus StorageManager::open_with_keys(const std::string& path, const Secure
         return fail(VaultStatus::IoError, msg);
     }
 
+    sqlite3_busy_timeout(db_, 3000);
+
     if (!verify_cipher_available()) {
         close();
         return fail(VaultStatus::CipherUnavailable, {});
@@ -183,7 +185,8 @@ VaultStatus StorageManager::open_with_keys(const std::string& path, const Secure
         return create ? fail(VaultStatus::Internal, last_error_) : fail(VaultStatus::WrongPassword, {});
     }
 
-    if (!exec("PRAGMA secure_delete = ON;") || !exec("PRAGMA temp_store = MEMORY;")) {
+    if (!exec("PRAGMA secure_delete = ON;") || !exec("PRAGMA temp_store = MEMORY;") ||
+        !exec("PRAGMA synchronous = FULL;")) {
         close();
         return fail(VaultStatus::Internal, last_error_);
     }
@@ -301,10 +304,10 @@ SecureVector StorageManager::pack_payload(const VaultRecord& r) {
     for (const SecureString* f : {&r.title, &r.username, &r.password, &r.url, &r.notes, &r.category}) {
         const auto len = static_cast<uint32_t>(f->size());
         // Explicit little-endian so the format does not depend on the host.
-        out.push_back(static_cast<uint8_t>(len & 0xFF));
-        out.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
-        out.push_back(static_cast<uint8_t>((len >> 16) & 0xFF));
-        out.push_back(static_cast<uint8_t>((len >> 24) & 0xFF));
+        out.push_back(static_cast<uint8_t>(len & 0xFFu));
+        out.push_back(static_cast<uint8_t>((len >> 8u) & 0xFFu));
+        out.push_back(static_cast<uint8_t>((len >> 16u) & 0xFFu));
+        out.push_back(static_cast<uint8_t>((len >> 24u) & 0xFFu));
         out.insert(out.end(), f->begin(), f->end());
     }
     return out;
@@ -316,9 +319,9 @@ bool StorageManager::unpack_payload(const SecureVector& in, VaultRecord& r) {
     for (SecureString* f : {&r.title, &r.username, &r.password, &r.url, &r.notes, &r.category}) {
         if (in.size() - offset < 4) return false;
         const uint32_t len = static_cast<uint32_t>(in[offset]) |
-                             (static_cast<uint32_t>(in[offset + 1]) << 8) |
-                             (static_cast<uint32_t>(in[offset + 2]) << 16) |
-                             (static_cast<uint32_t>(in[offset + 3]) << 24);
+                             (static_cast<uint32_t>(in[offset + 1]) << 8u) |
+                             (static_cast<uint32_t>(in[offset + 2]) << 16u) |
+                             (static_cast<uint32_t>(in[offset + 3]) << 24u);
         offset += 4;
         if (len > kMaxFieldBytes || len > in.size() - offset) return false;
         f->assign(reinterpret_cast<const char*>(in.data() + offset), len);

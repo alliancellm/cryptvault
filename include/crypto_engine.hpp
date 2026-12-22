@@ -25,6 +25,7 @@ public:
     SecretKey(SecretKey&& other) noexcept;
     SecretKey& operator=(SecretKey&& other) noexcept;
 
+    [[nodiscard]] bool valid() const noexcept { return data_ != nullptr; }
     [[nodiscard]] uint8_t* data() noexcept { return data_; }
     [[nodiscard]] const uint8_t* data() const noexcept { return data_; }
     [[nodiscard]] std::span<const uint8_t, kSize> bytes() const noexcept {
