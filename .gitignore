@@ -1,69 +1,56 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Linker files
-*.ilk
-
-# Debugger Files
-*.pdb
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-*.so.*
-
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-# Build directories
+# Build outputs & CMake
 build/
 Build/
 build-*/
-
-# CMake generated files
+dist/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
 Makefile
 install_manifest.txt
 compile_commands.json
+Testing/
+.cache/
 
-# Temporary files
+# Compiled binaries & libraries
+*.d
+*.o
+*.obj
+*.lo
+*.slo
+*.la
+*.lai
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.gch
+*.pch
+*.pdb
+*.ilk
+*.dwo
+*.tar.gz
+*.sha256
+
+# Vault databases & local secrets (never commit!)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.salt
+*.hash
+.env
+.env.*
+
+# Temporary & editor files
 *.tmp
 *.log
 *.bak
 *.swp
-
-# vcpkg
-vcpkg_installed/
-
-# debug information files
-*.dwo
-
-# test output & cache
-Testing/
-.cache/
+*~
+.DS_Store

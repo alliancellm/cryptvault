@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CryptVault
+Comment=Offline encrypted password manager for Linux
+Exec=cryptvault
+Icon=dialog-password
+Terminal=false
+Categories=Utility;Security;
+Keywords=password;vault;manager;encryption;offline;
